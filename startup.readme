@@ -1,0 +1,129 @@
+# Azure Kubernetes (AKS) Startup Guide
+
+Reference docs:
+- `infrastructure/azure/README.md`
+- `infrastructure/k8s/README.md`
+
+---
+
+## 1. If the cluster already exists (stopped)
+
+Start the AKS cluster and refresh your `kubectl` context:
+
+```bash
+az aks start --resource-group srw-aks-rg --name srw-aks-central
+az aks get-credentials --resource-group srw-aks-rg --name srw-aks-central
+```
+
+Check pods and get the public frontend LoadBalancer IP:
+
+```bash
+kubectl get pods -n srw -o wide
+kubectl get svc frontend -n srw
+```
+
+*(When done, stop it again with `az aks stop --resource-group srw-aks-rg --name srw-aks-central` to avoid VM charges.)*
+
+---
+
+## 2. If bringing it up from scratch
+
+### A. Create Resource Group, ACR, AKS + Worker Pool
+
+Replace `YOUR_UNIQUE_ACR_NAME` with your lowercase ACR name (note `infrastructure/k8s/README.md` previously used `srwresearch20261015`).
+
+```bash
+az group create --name srw-aks-rg --location centralindia
+
+az acr create \
+  --resource-group srw-aks-rg \
+  --name YOUR_UNIQUE_ACR_NAME \
+  --sku Basic
+
+az aks create \
+  --resource-group srw-aks-rg \
+  --name srw-aks-central \
+  --location centralindia \
+  --tier free \
+  --kubernetes-version 1.36.4 \
+  --node-count 1 \
+  --node-vm-size Standard_D2s_v3 \
+  --nodepool-name system \
+  --enable-managed-identity \
+  --attach-acr YOUR_UNIQUE_ACR_NAME \
+  --generate-ssh-keys
+
+az aks get-credentials --resource-group srw-aks-rg --name srw-aks-central
+
+az aks nodepool add \
+  --resource-group srw-aks-rg \
+  --cluster-name srw-aks-central \
+  --name worker \
+  --mode User \
+  --node-count 0 \
+  --node-vm-size Standard_D2_v3 \
+  --enable-cluster-autoscaler \
+  --min-count 0 \
+  --max-count 2 \
+  --labels workload=worker \
+  --node-taints workload=worker:NoSchedule
+```
+
+### B. Build/import images into ACR
+
+```bash
+az acr build --registry YOUR_UNIQUE_ACR_NAME \
+  --image semantic-workspace-backend:latest backend
+
+az acr build --registry YOUR_UNIQUE_ACR_NAME \
+  --image semantic-workspace-frontend:latest \
+  --build-arg VITE_API_BASE_URL= frontend
+
+az acr import --name YOUR_UNIQUE_ACR_NAME \
+  --source docker.io/bitnamilegacy/minio:2025.7.23-debian-12-r5 \
+  --image minio:2025.7.23-debian-12-r5
+```
+
+### C. Create namespace, Secrets, and install KEDA + Metrics Server
+
+```bash
+kubectl apply -f infrastructure/k8s/namespace.yaml
+
+kubectl -n srw create secret generic srw-secrets \
+  --from-literal=POSTGRES_PASSWORD='change-this' \
+  --from-literal=MINIO_ACCESS_KEY='change-this' \
+  --from-literal=MINIO_SECRET_KEY='change-this' \
+  --from-literal=NEO4J_PASSWORD='change-this' \
+  --from-literal=NEO4J_AUTH='neo4j/change-this' \
+  --from-literal=OPENALEX_API_KEY='' \
+  --from-literal=CORE_API_KEY='' \
+  --from-literal=OPENAI_API_KEY=''
+
+kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.9.0/components.yaml
+kubectl apply --server-side -f https://github.com/kedacore/keda/releases/download/v2.21.0/keda-2.21.0.yaml
+kubectl -n keda rollout status deployment/keda-operator --timeout=3m
+```
+
+### D. Apply the AKS Kustomize overlay & run DB migration
+
+```bash
+ACR_LOGIN_SERVER=$(az acr show --name YOUR_UNIQUE_ACR_NAME --query loginServer --output tsv)
+
+kubectl kustomize --load-restrictor LoadRestrictionsNone infrastructure/k8s/overlays/aks \
+  | sed "s|semantic-workspace-backend:latest|$ACR_LOGIN_SERVER/semantic-workspace-backend:latest|g" \
+  | sed "s|semantic-workspace-frontend:latest|$ACR_LOGIN_SERVER/semantic-workspace-frontend:latest|g" \
+  | sed "s|minio/minio:latest|$ACR_LOGIN_SERVER/minio:2025.7.23-debian-12-r5|g" \
+  | kubectl apply -f -
+
+# Wait for Postgres, run the migration Job, then re-apply the overlay
+kubectl -n srw rollout status statefulset/postgres --timeout=10m
+sed "s|semantic-workspace-backend:latest|$ACR_LOGIN_SERVER/semantic-workspace-backend:latest|g" \
+  infrastructure/k8s/db-migrate.yaml | kubectl apply -f -
+kubectl -n srw wait --for=condition=complete job/db-migrate --timeout=10m
+```
+
+### E. Verify
+
+```bash
+kubectl get pods,svc,pdb,hpa,scaledobject -n srw -o wide
+```
