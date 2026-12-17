@@ -73,27 +73,44 @@ def vector_search(
     query_embedding: Sequence[float],
     limit: int = 10,
     min_score: float = 0.0,
+    paper_ids: Sequence[int] | None = None,
 ) -> list[dict[str, Any]]:
-    rows = db.execute(
-        text(
-            """
-            SELECT c.id AS chunk_id,
-                   c.paper_id,
-                   p.title,
-                   p.publication_year AS year,
-                   p.doi,
-                   p.venue,
-                   c.content,
-                   1 - (c.embedding <=> CAST(:emb AS vector)) AS score
-            FROM chunks c
-            JOIN papers p ON p.id = c.paper_id
-            WHERE 1 - (c.embedding <=> CAST(:emb AS vector)) >= :min_score
-            ORDER BY c.embedding <=> CAST(:emb AS vector)
-            LIMIT :lim
-            """
-        ),
-        {"emb": to_pgvector(query_embedding), "min_score": min_score, "lim": limit},
-    ).fetchall()
+    if paper_ids is not None and len(paper_ids) == 0:
+        return []
+
+    params: dict[str, Any] = {
+        "emb": to_pgvector(query_embedding),
+        "min_score": min_score,
+        "lim": limit,
+    }
+    paper_filter = ""
+    if paper_ids is not None:
+        paper_filter = " AND c.paper_id IN :paper_ids"
+        params["paper_ids"] = list(paper_ids)
+
+    stmt = text(
+        f"""
+        SELECT c.id AS chunk_id,
+               c.paper_id,
+               p.title,
+               p.publication_year AS year,
+               p.doi,
+               p.venue,
+               c.content,
+               1 - (c.embedding <=> CAST(:emb AS vector)) AS score
+        FROM chunks c
+        JOIN papers p ON p.id = c.paper_id
+        WHERE 1 - (c.embedding <=> CAST(:emb AS vector)) >= :min_score{paper_filter}
+        ORDER BY c.embedding <=> CAST(:emb AS vector)
+        LIMIT :lim
+        """
+    )
+    if paper_ids is not None:
+        from sqlalchemy import bindparam
+
+        stmt = stmt.bindparams(bindparam("paper_ids", expanding=True))
+
+    rows = db.execute(stmt, params).fetchall()
     return [dict(r._mapping) for r in rows]
 
 

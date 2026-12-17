@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.services import graph_sync
-from app.services.chunking import chunk_sections
+from app.services.chunking import chunk_sections, normalize_pdf_text
 from app.services.embeddings import get_embedding_service
 from app.services.vector_store import insert_chunks
 
@@ -59,9 +59,11 @@ def run_ingestion_pipeline(
         if not raw_text or not raw_text.strip():
             raise PipelineError("PDF extraction produced no text")
 
-        # pypdf can emit NUL bytes for some embedded fonts; PostgreSQL rejects
-        # them, so strip control characters before any persistence.
-        raw_text = raw_text.replace("\x00", "")
+        # pypdf can emit NUL bytes, ligatures, and mid-word line-break hyphens;
+        # normalize once before section splitting and chunking.
+        raw_text = normalize_pdf_text(raw_text)
+        if not raw_text.strip():
+            raise PipelineError("PDF extraction produced no usable text")
 
         # 2. Sections + chunks
         sections = [

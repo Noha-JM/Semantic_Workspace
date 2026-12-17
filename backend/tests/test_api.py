@@ -132,7 +132,9 @@ def test_graphrag_explain(client):
 
 
 def test_synthesize(client):
-    r = client.post("/api/ai/synthesize", json={"paper_ids": [1, 2]})
+    papers = client.get("/papers").json()
+    paper_ids = [p["id"] for p in papers[:2]] or [1, 2]
+    r = client.post("/api/ai/synthesize", json={"paper_ids": paper_ids})
     assert r.status_code == 200
     body = r.json()
     assert "executive_summary" in body
@@ -162,7 +164,11 @@ def test_dbms_transaction_rollback(client):
 
 
 def test_dbms_trigger(client):
-    r = client.get("/api/dbms/trigger-demo/1")
+    papers = client.get("/papers").json()
+    if not papers:
+        pytest.skip("no papers seeded in DB for trigger demo")
+    target = next((p for p in papers if p.get("ingestion_status") == "success"), papers[0])
+    r = client.get(f"/api/dbms/trigger-demo/{target['id']}")
     assert r.status_code == 200
     body = r.json()
     assert body["attempts_after"] == body["attempts_before"] + 1

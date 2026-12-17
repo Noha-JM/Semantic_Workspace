@@ -15,13 +15,22 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.services import graph_sync
 from app.services.search_service import search_hybrid, search_vector
 
 logger = logging.getLogger(__name__)
 
-MIN_EVIDENCE_SCORE = 0.15  # cosine similarity floor for usable evidence
+MIN_EVIDENCE_SCORE = 0.35  # cosine similarity floor [0..1] for usable evidence
 MAX_EVIDENCE = 6
+
+
+def _normalized_score(rec: dict[str, Any]) -> float:
+    """Return similarity score normalized onto [0.0, 1.0]."""
+    if rec.get("raw_score") is not None:
+        return float(rec["raw_score"])
+    score = float(rec.get("score") or 0.0)
+    return score / 100.0 if score > 1.0 else score
 
 
 # ----------------------------------------------------------------------
@@ -32,11 +41,15 @@ def retrieve_evidence(
     question: str,
     limit: int = 8,
     expand_hops: int = 1,
+    use_graph: bool = True,
+    min_score: float | None = None,
 ) -> list[dict[str, Any]]:
     """Hybrid retrieval seeded on the question, expanded via the graph."""
+    floor = min_score if min_score is not None else get_settings().min_evidence_score
+
     seeds = search_vector(db, question, limit=6)
 
-    # Fall back to lexical seeds when the embedding space is empty
+    # Fall back to hybrid/lexical seeds when the embedding space is empty
     if not seeds:
         seeds = search_hybrid(db, question, limit=6)
         seeds = [s for s in seeds if s.get("provenance")]
@@ -44,15 +57,19 @@ def retrieve_evidence(
     seed_paper_ids = sorted({s["paper_id"] for s in seeds})
     expanded: list[dict[str, Any]] = []
 
-    if graph_sync.is_graph_enabled() and seed_paper_ids:
+    if use_graph and graph_sync.is_graph_enabled() and seed_paper_ids:
         try:
             neighbours = graph_sync.graph_expand(seed_paper_ids, max_hops=expand_hops, limit=12)
             for n in neighbours:
-                # Pull one high-similarity chunk per expanded paper
+                nid = n.get("paper_id")
+                if nid is None:
+                    continue
+                # Pull the highest-similarity chunk specifically from the expanded paper
                 extra = search_vector(
                     db,
                     question + " " + (n.get("title") or ""),
                     limit=1,
+                    paper_ids=[nid],
                 )
                 for e in extra:
                     e["graph_hops"] = n.get("hops", 1)
@@ -61,20 +78,35 @@ def retrieve_evidence(
         except Exception as exc:
             logger.warning("graph expansion failed (continuing): %s", exc)
 
-    # Candidate fusion: dedupe by chunk, keep best score, track provenance
+    # Candidate fusion: dedupe by chunk, keep best score, merge provenance
     candidates: dict[int, dict[str, Any]] = {}
     for rec in seeds + expanded:
         cid = rec["chunk_id"]
-        if cid not in candidates or rec["score"] > candidates[cid]["score"]:
-            prov = candidates.get(cid, {}).get("provenance", {})
-            prov["retrievers"] = sorted(
-                set(prov.get("retrievers", []) + [rec.get("retriever", "vector")])
-            )
-            rec = {**rec, "provenance": prov}
-            candidates[cid] = rec
+        norm = _normalized_score(rec)
+        existing = candidates.get(cid)
+        existing_retrievers = (existing or {}).get("provenance", {}).get("retrievers", [])
+        retrievers = sorted(set(existing_retrievers + [rec.get("retriever", "vector")]))
 
-    ranked = sorted(candidates.values(), key=lambda r: r["score"], reverse=True)
-    return [r for r in ranked if r["score"] >= MIN_EVIDENCE_SCORE][:limit]
+        if existing is None or norm > _normalized_score(existing):
+            prov = {**rec.get("provenance", {}), "retrievers": retrievers}
+            candidates[cid] = {**rec, "raw_score": norm, "provenance": prov}
+        else:
+            existing.setdefault("provenance", {})["retrievers"] = retrievers
+
+    ranked = sorted(candidates.values(), key=_normalized_score, reverse=True)
+    return [r for r in ranked if _normalized_score(r) >= floor][:limit]
+
+
+_PDF_REF_RE = re.compile(r"\[(\d{1,3}(?:\s*[,–-]\s*\d{1,3})*)\]")
+
+
+def sanitize_evidence_text(text: str | None) -> str:
+    """Neutralize paper-internal numeric references like [18] or [1, 2].
+
+    Prevents raw PDF bibliography citations from colliding with our [1]..[N]
+    evidence markers during generation and citation validation.
+    """
+    return _PDF_REF_RE.sub(r"(ref. \1)", text or "")
 
 
 # ----------------------------------------------------------------------
@@ -85,7 +117,7 @@ def build_evidence_context(evidence: list[dict[str, Any]]) -> tuple[str, list[di
     citations: list[dict[str, Any]] = []
     for i, ev in enumerate(evidence, start=1):
         marker = f"[{i}]"
-        snippet = (ev.get("content") or "")[:900]
+        snippet = sanitize_evidence_text(ev.get("content"))[:900]
         blocks.append(
             f"{marker} {ev['title']} ({ev.get('year') or 'n.d.'}) "
             f"— paper #{ev['paper_id']}, chunk #{ev['chunk_id']}:\n{snippet}"
@@ -99,7 +131,7 @@ def build_evidence_context(evidence: list[dict[str, Any]]) -> tuple[str, list[di
                 "year": ev.get("year"),
                 "doi": ev.get("doi"),
                 "venue": ev.get("venue"),
-                "score": round(float(ev["score"]) * 100, 1),
+                "score": round(_normalized_score(ev) * 100, 1),
                 "snippet": snippet[:300],
                 "graph_hops": ev.get("graph_hops", 0),
                 "provenance": ev.get("provenance", {}),
@@ -112,25 +144,37 @@ def build_evidence_context(evidence: list[dict[str, Any]]) -> tuple[str, list[di
 # 5. Grounded generation
 # ----------------------------------------------------------------------
 def _generate_llm(question: str, context: str) -> str | None:
-    """Use the configured LLM provider, or None to use the extractive fallback."""
-    from app.core.config import get_settings
-
+    """Use the configured LLM provider (openai or local OpenAI-compatible), or None."""
     s = get_settings()
-    if s.llm_provider != "openai" or not s.openai_api_key:
+    provider = (s.llm_provider or "none").lower()
+    if provider == "none":
         return None
+    if provider == "openai" and not s.openai_api_key and not s.llm_base_url:
+        return None
+    if provider == "local" and not s.llm_base_url:
+        return None
+
     try:
         from openai import OpenAI
 
-        client = OpenAI(api_key=s.openai_api_key)
+        client_kwargs: dict[str, Any] = {
+            "api_key": s.openai_api_key or "local",
+        }
+        if s.llm_base_url:
+            client_kwargs["base_url"] = s.llm_base_url
+
+        client = OpenAI(**client_kwargs)
         resp = client.chat.completions.create(
             model=s.llm_model,
             messages=[
                 {
                     "role": "system",
                     "content": (
-                        "You are a research assistant. Answer ONLY from the numbered "
-                        "evidence blocks. Cite every claim with its marker like [1]. "
-                        "If evidence is insufficient, say exactly that."
+                        "You are a scientific research assistant. Answer ONLY from the numbered "
+                        "evidence blocks provided. Cite every factual claim with its exact marker "
+                        "like [1]. Do not extrapolate beyond the evidence. If the evidence does "
+                        "not contain enough information to answer the question, respond starting "
+                        "with 'Insufficient evidence:' and explain what is missing."
                     ),
                 },
                 {"role": "user", "content": f"Evidence:\n{context}\n\nQuestion: {question}"},
@@ -144,6 +188,15 @@ def _generate_llm(question: str, context: str) -> str | None:
 
 
 _CITE_RE = re.compile(r"\[(\d{1,2})\]")
+_ABSTENTION_RE = re.compile(
+    r"^\s*(?:insufficient evidence|i cannot answer|cannot determine|not enough (?:information|evidence))",
+    re.IGNORECASE,
+)
+
+
+def is_abstention(answer: str) -> bool:
+    """Return True when the generated response explicitly abstains."""
+    return bool(_ABSTENTION_RE.search(answer or ""))
 
 
 def _extractive_answer(question: str, evidence: list[dict[str, Any]]) -> str:
@@ -152,8 +205,9 @@ def _extractive_answer(question: str, evidence: list[dict[str, Any]]) -> str:
         return "Insufficient evidence in the indexed corpus to answer this question."
     lines = [f"Based on {len(evidence)} retrieved evidence chunk(s):", ""]
     for i, ev in enumerate(evidence[:4], start=1):
-        sentences = re.split(r"(?<=[.!?])\s+", ev.get("content") or "")
-        best = " ".join(sentences[:2]).strip() or (ev.get("content") or "")[:240]
+        cleaned = sanitize_evidence_text(ev.get("content"))
+        sentences = re.split(r"(?<=[.!?])\s+", cleaned)
+        best = " ".join(sentences[:2]).strip() or cleaned[:240]
         lines.append(f"[{i}] {ev['title']} ({ev.get('year') or 'n.d.'}): {best}")
     lines.append("")
     lines.append(
@@ -183,8 +237,17 @@ def answer_question(
     question: str,
     limit: int = MAX_EVIDENCE,
     expand_hops: int = 1,
+    use_graph: bool = True,
+    min_score: float | None = None,
 ) -> dict[str, Any]:
-    evidence = retrieve_evidence(db, question, limit=limit, expand_hops=expand_hops)
+    evidence = retrieve_evidence(
+        db,
+        question,
+        limit=limit,
+        expand_hops=expand_hops,
+        use_graph=use_graph,
+        min_score=min_score,
+    )
 
     if not evidence:
         return {
@@ -194,15 +257,24 @@ def answer_question(
             ),
             "citations": [],
             "grounded": False,
+            "abstained": True,
             "citation_check": {"all_citations_valid": True, "fabricated_citations": []},
-            "retrieval": {"seeds": 0, "expanded": 0},
+            "retrieval": {
+                "seeds": 0,
+                "graph_expanded": 0,
+                "evidence_used": 0,
+                "graph_enabled": graph_sync.is_graph_enabled() if use_graph else False,
+            },
         }
 
     context, citations = build_evidence_context(evidence)
-    answer = _generate_llm(question, context) or _extractive_answer(question, evidence)
+    llm_answer = _generate_llm(question, context)
+    generation_mode = "llm" if llm_answer is not None else "extractive"
+    answer = llm_answer if llm_answer is not None else _extractive_answer(question, evidence)
+    abstained = is_abstention(answer)
     check = validate_citations(answer, citations)
 
-    if not check["all_citations_valid"]:
+    if check["fabricated_citations"]:
         # Strip fabricated markers rather than presenting them
         for marker in check["fabricated_citations"]:
             answer = answer.replace(marker, "")
@@ -213,13 +285,15 @@ def answer_question(
 
     return {
         "answer": answer,
-        "citations": citations,
-        "grounded": True,
+        "citations": [] if abstained else citations,
+        "grounded": not abstained,
+        "abstained": abstained,
+        "generation_mode": generation_mode,
         "citation_check": check,
         "retrieval": {
             "seeds": seed_count,
             "graph_expanded": expanded_count,
             "evidence_used": len(evidence),
-            "graph_enabled": graph_sync.is_graph_enabled(),
+            "graph_enabled": graph_sync.is_graph_enabled() if use_graph else False,
         },
     }

@@ -1,34 +1,56 @@
 {
-  "dataset": "srw-retrieval-eval-v1",
+  "dataset": "srw-retrieval-eval-v2",
   "k": 5,
   "retrieval": {
     "lexical": {
-      "precision@5": 0.04,
-      "recall@5": 0.2,
-      "mrr": 0.2,
-      "latency_ms_avg": 2.2,
-      "latency_ms_p95": 0.8
+      "precision@5": 0.24,
+      "recall@5": 1.0,
+      "mrr": 1.0,
+      "ndcg@5": 1.0,
+      "latency_ms_avg": 26.4,
+      "latency_ms_p95": 37.3
     },
     "vector": {
-      "precision@5": 0.12,
-      "recall@5": 0.6,
-      "mrr": 0.5,
-      "latency_ms_avg": 68.3,
-      "latency_ms_p95": 4.8
+      "precision@5": 0.18,
+      "recall@5": 0.8,
+      "mrr": 0.8,
+      "ndcg@5": 0.8,
+      "latency_ms_avg": 29.0,
+      "latency_ms_p95": 244.4
     },
     "hybrid": {
-      "precision@5": 0.12,
-      "recall@5": 0.6,
-      "mrr": 0.5,
-      "latency_ms_avg": 4.5,
-      "latency_ms_p95": 5.2
+      "precision@5": 0.24,
+      "recall@5": 1.0,
+      "mrr": 1.0,
+      "ndcg@5": 1.0,
+      "latency_ms_avg": 34.6,
+      "latency_ms_p95": 42.4
     }
   },
-  "graphrag": {
-    "queries": 5,
-    "grounded_answers": 5,
+  "standard_rag": {
+    "queries": 12,
+    "answerable_queries": 10,
+    "unanswerable_queries": 2,
+    "grounded_answers": 12,
+    "abstained_answers": 0,
+    "abstention_accuracy": 0.0,
+    "false_grounding_count": 2,
+    "graph_expanded_answers": 0,
     "citation_correctness": 1.0,
-    "latency_ms_avg": 32.6,
-    "latency_ms_p95": 22.6
+    "latency_ms_avg": 11.3,
+    "latency_ms_p95": 44.9
+  },
+  "graphrag": {
+    "queries": 12,
+    "answerable_queries": 10,
+    "unanswerable_queries": 2,
+    "grounded_answers": 12,
+    "abstained_answers": 0,
+    "abstention_accuracy": 0.0,
+    "false_grounding_count": 2,
+    "graph_expanded_answers": 0,
+    "citation_correctness": 1.0,
+    "latency_ms_avg": 27.3,
+    "latency_ms_p95": 72.5
   }
 }

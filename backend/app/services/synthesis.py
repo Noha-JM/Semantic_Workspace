@@ -15,7 +15,12 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.services.embeddings import get_embedding_service
-from app.services.graphrag import _extractive_answer, _generate_llm, validate_citations
+from app.services.graphrag import (
+    _extractive_answer,
+    _generate_llm,
+    sanitize_evidence_text,
+    validate_citations,
+)
 from app.services.vector_store import vector_search
 
 SECTION_HINTS = {
@@ -36,7 +41,8 @@ def _classify(text_content: str) -> str:
 
 def _clean_evidence(content: str | None) -> str:
     """Remove common PDF extraction artifacts before evidence is shown/modelled."""
-    value = re.sub(r"\s+", " ", content or "").strip()
+    value = sanitize_evidence_text(content)
+    value = re.sub(r"\s+", " ", value).strip()
     value = re.sub(r"\b(Abstract)\s*\1\b", r"\1", value, flags=re.IGNORECASE)
     value = re.sub(r"\b(Abstract|Introduction|Conclusion)\s*\1\b", r"\1", value, flags=re.IGNORECASE)
     value = re.sub(r"\s+([,.;:!?])", r"\1", value)

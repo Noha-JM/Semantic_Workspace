@@ -45,8 +45,9 @@ class Settings(BaseSettings):
     core_api_key: str = ""
 
     # ---------- LLM ----------
-    llm_provider: str = "none"   # none | openai
+    llm_provider: str = "none"   # none | openai | local
     openai_api_key: str = ""
+    llm_base_url: str = ""       # optional OpenAI-compatible URL (e.g. Ollama/vLLM)
     llm_model: str = "gpt-4o-mini"
 
     # ---------- HTTP ----------
@@ -57,6 +58,13 @@ class Settings(BaseSettings):
     chunk_size: int = 1200
     chunk_overlap: int = 150
     ingestion_max_retries: int = 3
+
+    # ---------- Retrieval & GraphRAG ----------
+    rrf_k: int = 60
+    rrf_lexical_weight: float = 0.5
+    rrf_vector_weight: float = 0.5
+    rrf_candidate_k: int = 30
+    min_evidence_score: float = 0.35
 
     model_config = {
         "env_file": os.getenv("ENV_FILE", ".env"),

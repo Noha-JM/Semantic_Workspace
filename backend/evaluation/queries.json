@@ -1,31 +1,90 @@
 {
-  "dataset": "srw-retrieval-eval-v1",
-  "description": "Judged queries for retrieval + GraphRAG evaluation. relevant_paper_ids map to the papers table ids in the seeded demo corpus.",
+  "dataset": "srw-retrieval-eval-v2",
+  "description": "Multi-domain benchmark over the indexed corpus (papers 19, 28, 29, 74, 75, 77), including exact terminology, paraphrased semantic, multi-document, and unanswerable queries.",
   "queries": [
     {
       "id": "q1",
-      "query": "self-attention mechanism for sequence transduction",
-      "relevant_paper_ids": [1]
+      "category": "terminology",
+      "query": "van der Waals density functional vdW-DF dispersion in solids",
+      "relevant_paper_ids": [19],
+      "answerable": true
     },
     {
       "id": "q2",
-      "query": "transformers applied to computer vision tasks",
-      "relevant_paper_ids": [2]
+      "category": "terminology",
+      "query": "deep residual learning skip connections image recognition",
+      "relevant_paper_ids": [29],
+      "answerable": true
     },
     {
       "id": "q3",
-      "query": "electrical power system transformers overview",
-      "relevant_paper_ids": [5]
+      "category": "terminology",
+      "query": "sarcastic implicatures presidential debate Biden Trump CNN 2024",
+      "relevant_paper_ids": [74],
+      "answerable": true
     },
     {
       "id": "q4",
-      "query": "attention is all you need",
-      "relevant_paper_ids": [1]
+      "category": "terminology",
+      "query": "brain tumor segmentation classification BraTS-GOAT 2024 CNN",
+      "relevant_paper_ids": [75],
+      "answerable": true
     },
     {
       "id": "q5",
-      "query": "visual transformer image recognition",
-      "relevant_paper_ids": [2]
+      "category": "paraphrase",
+      "query": "shortcut identity mappings to address degradation in very deep neural networks",
+      "relevant_paper_ids": [29],
+      "answerable": true
+    },
+    {
+      "id": "q6",
+      "category": "paraphrase",
+      "query": "non-local electron correlation functionals for solid-state materials",
+      "relevant_paper_ids": [19],
+      "answerable": true
+    },
+    {
+      "id": "q7",
+      "category": "paraphrase",
+      "query": "automated MRI glioblastoma delineation across heterogeneous clinical cohorts",
+      "relevant_paper_ids": [75],
+      "answerable": true
+    },
+    {
+      "id": "q8",
+      "category": "paraphrase",
+      "query": "ironic indirect utterances and pragmatics in televised political debate",
+      "relevant_paper_ids": [74],
+      "answerable": true
+    },
+    {
+      "id": "q9",
+      "category": "multi_doc",
+      "query": "directional graph neural networks equivariant molecular property prediction",
+      "relevant_paper_ids": [28, 77],
+      "answerable": true
+    },
+    {
+      "id": "q10",
+      "category": "multi_doc",
+      "query": "accelerating molecular dynamics simulations with message passing neural networks",
+      "relevant_paper_ids": [28, 77],
+      "answerable": true
+    },
+    {
+      "id": "q11",
+      "category": "unanswerable",
+      "query": "quantum error correction surface code threshold with superconducting qubits",
+      "relevant_paper_ids": [],
+      "answerable": false
+    },
+    {
+      "id": "q12",
+      "category": "unanswerable",
+      "query": "CRISPR-Cas9 off-target editing mitigation in human hematopoietic stem cells",
+      "relevant_paper_ids": [],
+      "answerable": false
     }
   ]
 }

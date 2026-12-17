@@ -6,15 +6,16 @@ per-source ranks, scores) is preserved on every result.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Sequence
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.services.embeddings import get_embedding_service
 from app.services.vector_store import lexical_search, vector_search
 
-RRF_K = 60  # standard RRF constant
+RRF_K = 60  # default RRF constant (overridable via Settings / kwargs)
 
 
 # ------------------------------------------------------------------
@@ -23,11 +24,13 @@ RRF_K = 60  # standard RRF constant
 def search_lexical(db: Session, q: str, limit: int = 15) -> list[dict[str, Any]]:
     results = lexical_search(db, q, limit=limit)
     for i, r in enumerate(results):
+        raw_score = float(r.get("score") or 0.0)
         r.update(
             {
                 "retriever": "lexical",
                 "rank": i + 1,
-                "score": round(float(r.get("score") or 0.0) * 100, 2),
+                "raw_score": raw_score,
+                "score": round(raw_score * 100, 2),
                 "match_type": "fts",
             }
         )
@@ -38,16 +41,22 @@ def search_lexical(db: Session, q: str, limit: int = 15) -> list[dict[str, Any]]
 # Vector
 # ------------------------------------------------------------------
 def search_vector(
-    db: Session, q: str, limit: int = 15, min_score: float = 0.0
+    db: Session,
+    q: str,
+    limit: int = 15,
+    min_score: float = 0.0,
+    paper_ids: Sequence[int] | None = None,
 ) -> list[dict[str, Any]]:
     emb = get_embedding_service().embed_one(q)
-    results = vector_search(db, emb, limit=limit, min_score=min_score)
+    results = vector_search(db, emb, limit=limit, min_score=min_score, paper_ids=paper_ids)
     for i, r in enumerate(results):
+        raw_score = float(r.get("score") or 0.0)
         r.update(
             {
                 "retriever": "vector",
                 "rank": i + 1,
-                "score": round(float(r.get("score") or 0.0) * 100, 2),
+                "raw_score": raw_score,
+                "score": round(raw_score * 100, 2),
                 "match_type": "cosine",
             }
         )
@@ -57,17 +66,17 @@ def search_vector(
 # ------------------------------------------------------------------
 # Hybrid — Reciprocal Rank Fusion of both retrievers
 # ------------------------------------------------------------------
-def search_hybrid(
-    db: Session,
-    q: str,
+def fuse_rrf(
+    lexical: list[dict[str, Any]],
+    vector: list[dict[str, Any]],
+    *,
     limit: int = 15,
+    rrf_k: int = RRF_K,
     lexical_weight: float = 0.5,
     vector_weight: float = 0.5,
-    min_score: float = 0.0,
+    candidate_k: int | None = None,
 ) -> list[dict[str, Any]]:
-    lexical = search_lexical(db, q, limit=limit)
-    vector = search_vector(db, q, limit=limit, min_score=min_score)
-
+    """Fuse ranked lexical and vector candidate lists with Reciprocal Rank Fusion."""
     fused: dict[int, dict[str, Any]] = {}
 
     def upsert(rec: dict[str, Any], retriever: str, rank: int, weight: float) -> None:
@@ -75,8 +84,13 @@ def search_hybrid(
         if key not in fused:
             fused[key] = {**rec, "provenance": {}}
         entry = fused[key]
-        rrf_score = weight / (RRF_K + rank)
+        rrf_score = weight / (rrf_k + rank)
         entry["rrf_score"] = entry.get("rrf_score", 0.0) + rrf_score
+        # Preserve raw cosine similarity when available so downstream evidence
+        # thresholding is not overwritten by FTS score scaling.
+        if retriever == "vector" and "raw_score" in rec:
+            entry["raw_score"] = rec["raw_score"]
+            entry["score"] = rec.get("score", entry.get("score"))
         entry["provenance"][retriever] = {"rank": rank, "raw_score": rec.get("score")}
         entry["match_type"] = (
             "both" if len(entry["provenance"]) == 2 else entry.get("match_type", retriever)
@@ -94,12 +108,42 @@ def search_hybrid(
         r["rank"] = i + 1
         r["fusion"] = {
             "method": "rrf",
-            "k": RRF_K,
+            "k": rrf_k,
+            "candidate_k": candidate_k if candidate_k is not None else max(len(lexical), len(vector)),
             "weights": {"lexical": lexical_weight, "vector": vector_weight},
             "lexical_results": len(lexical),
             "vector_results": len(vector),
         }
     return merged
+
+
+def search_hybrid(
+    db: Session,
+    q: str,
+    limit: int = 15,
+    lexical_weight: float | None = None,
+    vector_weight: float | None = None,
+    min_score: float = 0.0,
+    rrf_k: int | None = None,
+    candidate_k: int | None = None,
+) -> list[dict[str, Any]]:
+    settings = get_settings()
+    k = rrf_k if rrf_k is not None else settings.rrf_k
+    lex_w = lexical_weight if lexical_weight is not None else settings.rrf_lexical_weight
+    vec_w = vector_weight if vector_weight is not None else settings.rrf_vector_weight
+    fetch_k = max(limit, candidate_k if candidate_k is not None else settings.rrf_candidate_k)
+
+    lexical = search_lexical(db, q, limit=fetch_k)
+    vector = search_vector(db, q, limit=fetch_k, min_score=min_score)
+    return fuse_rrf(
+        lexical,
+        vector,
+        limit=limit,
+        rrf_k=k,
+        lexical_weight=lex_w,
+        vector_weight=vec_w,
+        candidate_k=fetch_k,
+    )
 
 
 # ------------------------------------------------------------------
@@ -111,6 +155,10 @@ def run_search(
     mode: str = "hybrid",
     limit: int = 15,
     min_score: float = 0.0,
+    rrf_k: int | None = None,
+    lexical_weight: float | None = None,
+    vector_weight: float | None = None,
+    candidate_k: int | None = None,
 ) -> dict[str, Any]:
     mode = (mode or "hybrid").lower()
     if mode == "lexical":
@@ -118,7 +166,16 @@ def run_search(
     elif mode == "vector":
         results = search_vector(db, q, limit, min_score)
     elif mode == "hybrid":
-        results = search_hybrid(db, q, limit, min_score=min_score)
+        results = search_hybrid(
+            db,
+            q,
+            limit,
+            lexical_weight=lexical_weight,
+            vector_weight=vector_weight,
+            min_score=min_score,
+            rrf_k=rrf_k,
+            candidate_k=candidate_k,
+        )
     else:
         raise ValueError(f"unsupported mode: {mode}")
 
