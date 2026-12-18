@@ -12,6 +12,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.services.bm25 import bm25_search
 from app.services.embeddings import get_embedding_service
 from app.services.vector_store import lexical_search, vector_search
 
@@ -32,6 +33,27 @@ def search_lexical(db: Session, q: str, limit: int = 15) -> list[dict[str, Any]]
                 "raw_score": raw_score,
                 "score": round(raw_score * 100, 2),
                 "match_type": "fts",
+            }
+        )
+    return results
+
+
+# ------------------------------------------------------------------
+# BM25 (Okapi BM25 over chunks)
+# ------------------------------------------------------------------
+def search_bm25(db: Session, q: str, limit: int = 15) -> list[dict[str, Any]]:
+    results = bm25_search(db, q, limit=limit)
+    max_raw = max((float(r.get("score") or 0.0) for r in results), default=0.0)
+    for i, r in enumerate(results):
+        raw_score = float(r.get("score") or 0.0)
+        norm_score = round((raw_score / max_raw) * 100, 2) if max_raw > 0 else 0.0
+        r.update(
+            {
+                "retriever": "bm25",
+                "rank": i + 1,
+                "raw_score": round(raw_score, 4),
+                "score": norm_score,
+                "match_type": "bm25",
             }
         )
     return results
@@ -126,16 +148,18 @@ def search_hybrid(
     min_score: float = 0.0,
     rrf_k: int | None = None,
     candidate_k: int | None = None,
+    sparse_mode: str | None = None,
 ) -> list[dict[str, Any]]:
     settings = get_settings()
     k = rrf_k if rrf_k is not None else settings.rrf_k
     lex_w = lexical_weight if lexical_weight is not None else settings.rrf_lexical_weight
     vec_w = vector_weight if vector_weight is not None else settings.rrf_vector_weight
     fetch_k = max(limit, candidate_k if candidate_k is not None else settings.rrf_candidate_k)
+    sparse = (sparse_mode or settings.hybrid_sparse_mode or "bm25").lower()
 
-    lexical = search_lexical(db, q, limit=fetch_k)
+    lexical = search_bm25(db, q, limit=fetch_k) if sparse == "bm25" else search_lexical(db, q, limit=fetch_k)
     vector = search_vector(db, q, limit=fetch_k, min_score=min_score)
-    return fuse_rrf(
+    merged = fuse_rrf(
         lexical,
         vector,
         limit=limit,
@@ -144,6 +168,9 @@ def search_hybrid(
         vector_weight=vec_w,
         candidate_k=fetch_k,
     )
+    for r in merged:
+        r["fusion"]["sparse_mode"] = sparse
+    return merged
 
 
 # ------------------------------------------------------------------
@@ -159,10 +186,13 @@ def run_search(
     lexical_weight: float | None = None,
     vector_weight: float | None = None,
     candidate_k: int | None = None,
+    sparse_mode: str | None = None,
 ) -> dict[str, Any]:
     mode = (mode or "hybrid").lower()
     if mode == "lexical":
         results = search_lexical(db, q, limit)
+    elif mode == "bm25":
+        results = search_bm25(db, q, limit)
     elif mode == "vector":
         results = search_vector(db, q, limit, min_score)
     elif mode == "hybrid":
@@ -175,6 +205,7 @@ def run_search(
             min_score=min_score,
             rrf_k=rrf_k,
             candidate_k=candidate_k,
+            sparse_mode=sparse_mode,
         )
     else:
         raise ValueError(f"unsupported mode: {mode}")

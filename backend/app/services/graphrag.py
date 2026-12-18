@@ -17,18 +17,23 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.services import graph_sync
+from app.services.bm25 import bm25_search, tokenize
 from app.services.search_service import search_hybrid, search_vector
 
 logger = logging.getLogger(__name__)
 
-MIN_EVIDENCE_SCORE = 0.35  # cosine similarity floor [0..1] for usable evidence
+MIN_EVIDENCE_SCORE = 0.55  # calibrated cosine floor [0..1] for usable evidence
+MIN_BM25_SCORE = 12.0      # sparse support floor for out-of-corpus abstention
 MAX_EVIDENCE = 6
 
 
 def _normalized_score(rec: dict[str, Any]) -> float:
-    """Return similarity score normalized onto [0.0, 1.0]."""
+    """Return cosine similarity score normalized onto [0.0, 1.0]."""
+    if rec.get("retriever") == "bm25":
+        return 0.0
     if rec.get("raw_score") is not None:
-        return float(rec["raw_score"])
+        raw = float(rec["raw_score"])
+        return raw if raw <= 1.0 else raw / 100.0
     score = float(rec.get("score") or 0.0)
     return score / 100.0 if score > 1.0 else score
 
@@ -43,16 +48,30 @@ def retrieve_evidence(
     expand_hops: int = 1,
     use_graph: bool = True,
     min_score: float | None = None,
+    min_bm25: float | None = None,
 ) -> list[dict[str, Any]]:
     """Hybrid retrieval seeded on the question, expanded via the graph."""
-    floor = min_score if min_score is not None else get_settings().min_evidence_score
+    settings = get_settings()
+    floor = min_score if min_score is not None else settings.min_evidence_score
+    bm25_floor = min_bm25 if min_bm25 is not None else settings.min_bm25_score
 
     seeds = search_vector(db, question, limit=6)
 
-    # Fall back to hybrid/lexical seeds when the embedding space is empty
+    # Check sparse BM25 support to guard against dense-embedding hubness on
+    # out-of-corpus queries (e.g. unrelated topics scoring ~0.64 cosine).
+    bm25_hits = bm25_search(db, question, limit=3)
+    top_bm25 = float(bm25_hits[0]["score"]) if bm25_hits else 0.0
+
     if not seeds:
+        if top_bm25 < bm25_floor:
+            return []
         seeds = search_hybrid(db, question, limit=6)
         seeds = [s for s in seeds if s.get("provenance")]
+
+    top_vec = max((_normalized_score(s) for s in seeds), default=0.0)
+    # Require either strong semantic match (>= 0.70) or combined semantic + BM25 support
+    if top_vec < floor or (top_vec < 0.70 and top_bm25 < bm25_floor):
+        return []
 
     seed_paper_ids = sorted({s["paper_id"] for s in seeds})
     expanded: list[dict[str, Any]] = []
@@ -94,7 +113,7 @@ def retrieve_evidence(
             existing.setdefault("provenance", {})["retrievers"] = retrievers
 
     ranked = sorted(candidates.values(), key=_normalized_score, reverse=True)
-    return [r for r in ranked if _normalized_score(r) >= floor][:limit]
+    return [r for r in ranked if _normalized_score(r) >= floor or r.get("retriever") == "hybrid"][:limit]
 
 
 _PDF_REF_RE = re.compile(r"\[(\d{1,3}(?:\s*[,–-]\s*\d{1,3})*)\]")
@@ -229,6 +248,39 @@ def validate_citations(answer: str, citations: list[dict[str, Any]]) -> dict[str
     }
 
 
+def audit_faithfulness(answer: str, citations: list[dict[str, Any]]) -> dict[str, Any]:
+    """Measure claim-to-citation lexical support and citation precision."""
+    if not answer or not citations:
+        return {"cited_claims": 0, "supported_claims": 0, "citation_precision": 0.0}
+
+    by_marker = {c["marker"]: tokenize(f"{c.get('title', '')} {c.get('snippet', '')}") for c in citations}
+    cited_claims = 0
+    supported_claims = 0
+
+    for line in re.split(r"(?<=[.!?])\s+|\n+", answer):
+        markers = [f"[{m}]" for m in _CITE_RE.findall(line)]
+        if not markers:
+            continue
+        cited_claims += 1
+        claim_tokens = set(tokenize(_CITE_RE.sub("", line)))
+        if not claim_tokens:
+            supported_claims += 1
+            continue
+        ev_tokens: set[str] = set()
+        for mk in markers:
+            ev_tokens.update(by_marker.get(mk, ()))
+        overlap = len(claim_tokens & ev_tokens) / max(len(claim_tokens), 1)
+        if overlap >= 0.25:
+            supported_claims += 1
+
+    precision = round(supported_claims / cited_claims, 4) if cited_claims else 0.0
+    return {
+        "cited_claims": cited_claims,
+        "supported_claims": supported_claims,
+        "citation_precision": precision,
+    }
+
+
 # ----------------------------------------------------------------------
 # Pipeline entry point
 # ----------------------------------------------------------------------
@@ -279,6 +331,13 @@ def answer_question(
         for marker in check["fabricated_citations"]:
             answer = answer.replace(marker, "")
         check["fabricated_citations_removed"] = True
+
+    faithfulness = audit_faithfulness(answer, citations) if not abstained else {
+        "cited_claims": 0,
+        "supported_claims": 0,
+        "citation_precision": 1.0,
+    }
+    check["faithfulness"] = faithfulness
 
     seed_count = len([c for c in citations if not c["graph_hops"]])
     expanded_count = len([c for c in citations if c["graph_hops"]])

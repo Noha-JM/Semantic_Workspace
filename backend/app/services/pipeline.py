@@ -156,6 +156,8 @@ def _default_extractor(pdf_bytes: bytes) -> str:
 def _sync_graph(db: Session, paper_id: int) -> None:
     if not graph_sync.is_graph_enabled():
         return
+    from app.services.entity_extraction import extract_entities
+
     row = db.execute(
         text(
             "SELECT id, title, publication_year, doi, venue, abstract "
@@ -177,6 +179,15 @@ def _sync_graph(db: Session, paper_id: int) -> None:
         text("SELECT cited_paper_id FROM citations WHERE citing_paper_id=:pid"),
         {"pid": paper_id},
     ).fetchall()
+    chunk_rows = db.execute(
+        text("SELECT content FROM chunks WHERE paper_id=:pid ORDER BY chunk_index LIMIT 8"),
+        {"pid": paper_id},
+    ).fetchall()
+    entities = extract_entities(
+        title=row.title,
+        abstract=row.abstract,
+        chunk_texts=[c.content for c in chunk_rows],
+    )
     graph_sync.sync_full_paper(
         paper_id=row.id,
         title=row.title,
@@ -186,4 +197,7 @@ def _sync_graph(db: Session, paper_id: int) -> None:
         abstract=row.abstract,
         authors=[(a.name, a.author_order or 0) for a in authors],
         cited_ids=[c.cited_paper_id for c in cited],
+        methods=entities["methods"],
+        concepts=entities["concepts"],
+        datasets=entities["datasets"],
     )

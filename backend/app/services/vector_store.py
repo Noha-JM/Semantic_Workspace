@@ -110,6 +110,12 @@ def vector_search(
 
         stmt = stmt.bindparams(bindparam("paper_ids", expanding=True))
 
+    # Increase IVFFlat probes so small/medium corpora don't miss valid cells
+    try:
+        db.execute(text("SET LOCAL ivfflat.probes = 10"))
+    except Exception:
+        pass
+
     rows = db.execute(stmt, params).fetchall()
     return [dict(r._mapping) for r in rows]
 

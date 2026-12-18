@@ -7,50 +7,60 @@
       "recall@5": 1.0,
       "mrr": 1.0,
       "ndcg@5": 1.0,
-      "latency_ms_avg": 26.4,
-      "latency_ms_p95": 37.3
+      "latency_ms_avg": 26.7,
+      "latency_ms_p95": 36.7
+    },
+    "bm25": {
+      "precision@5": 0.24,
+      "recall@5": 1.0,
+      "mrr": 1.0,
+      "ndcg@5": 1.0,
+      "latency_ms_avg": 14.7,
+      "latency_ms_p95": 15.9
     },
     "vector": {
-      "precision@5": 0.18,
-      "recall@5": 0.8,
-      "mrr": 0.8,
-      "ndcg@5": 0.8,
-      "latency_ms_avg": 29.0,
-      "latency_ms_p95": 244.4
+      "precision@5": 0.24,
+      "recall@5": 1.0,
+      "mrr": 1.0,
+      "ndcg@5": 1.0,
+      "latency_ms_avg": 36.8,
+      "latency_ms_p95": 277.1
     },
     "hybrid": {
       "precision@5": 0.24,
       "recall@5": 1.0,
       "mrr": 1.0,
       "ndcg@5": 1.0,
-      "latency_ms_avg": 34.6,
-      "latency_ms_p95": 42.4
+      "latency_ms_avg": 37.0,
+      "latency_ms_p95": 54.2
     }
   },
   "standard_rag": {
     "queries": 12,
     "answerable_queries": 10,
     "unanswerable_queries": 2,
-    "grounded_answers": 12,
-    "abstained_answers": 0,
-    "abstention_accuracy": 0.0,
-    "false_grounding_count": 2,
+    "grounded_answers": 10,
+    "abstained_answers": 2,
+    "abstention_accuracy": 1.0,
+    "false_grounding_count": 0,
     "graph_expanded_answers": 0,
     "citation_correctness": 1.0,
-    "latency_ms_avg": 11.3,
-    "latency_ms_p95": 44.9
+    "citation_precision_avg": 1.0,
+    "latency_ms_avg": 27.0,
+    "latency_ms_p95": 33.5
   },
   "graphrag": {
     "queries": 12,
     "answerable_queries": 10,
     "unanswerable_queries": 2,
-    "grounded_answers": 12,
-    "abstained_answers": 0,
-    "abstention_accuracy": 0.0,
-    "false_grounding_count": 2,
-    "graph_expanded_answers": 0,
+    "grounded_answers": 10,
+    "abstained_answers": 2,
+    "abstention_accuracy": 1.0,
+    "false_grounding_count": 0,
+    "graph_expanded_answers": 7,
     "citation_correctness": 1.0,
-    "latency_ms_avg": 27.3,
-    "latency_ms_p95": 72.5
+    "citation_precision_avg": 1.0,
+    "latency_ms_avg": 73.9,
+    "latency_ms_p95": 182.4
   }
 }

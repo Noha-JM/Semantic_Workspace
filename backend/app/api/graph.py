@@ -101,6 +101,18 @@ def sync_paper_to_graph(paper_id: int, db: Session = Depends(get_db)):
         text("SELECT cited_paper_id FROM citations WHERE citing_paper_id=:pid"),
         {"pid": paper_id},
     ).fetchall()
+    chunk_rows = db.execute(
+        text("SELECT content FROM chunks WHERE paper_id=:pid ORDER BY chunk_index LIMIT 8"),
+        {"pid": paper_id},
+    ).fetchall()
+
+    from app.services.entity_extraction import extract_entities
+
+    entities = extract_entities(
+        title=row.title,
+        abstract=row.abstract,
+        chunk_texts=[c.content for c in chunk_rows],
+    )
 
     try:
         graph_sync.sync_full_paper(
@@ -112,8 +124,11 @@ def sync_paper_to_graph(paper_id: int, db: Session = Depends(get_db)):
             abstract=row.abstract,
             authors=[(a.name, a.author_order or 0) for a in authors],
             cited_ids=[c.cited_paper_id for c in cited],
+            methods=entities["methods"],
+            concepts=entities["concepts"],
+            datasets=entities["datasets"],
         )
     except Exception:
         raise HTTPException(status_code=502, detail="Graph sync failed")
 
-    return {"message": "Paper synced to graph", "paper_id": paper_id}
+    return {"message": "Paper synced to graph", "paper_id": paper_id, "entities": entities}

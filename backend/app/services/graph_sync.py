@@ -50,17 +50,20 @@ def ensure_constraints() -> None:
     run_query("CREATE CONSTRAINT paper_id IF NOT EXISTS FOR (p:Paper) REQUIRE p.pg_id IS UNIQUE")
     run_query("CREATE CONSTRAINT author_name IF NOT EXISTS FOR (a:Author) REQUIRE a.name IS UNIQUE")
     run_query("CREATE CONSTRAINT topic_name IF NOT EXISTS FOR (t:Topic) REQUIRE t.name IS UNIQUE")
+    run_query("CREATE CONSTRAINT method_name IF NOT EXISTS FOR (m:Method) REQUIRE m.name IS UNIQUE")
+    run_query("CREATE CONSTRAINT concept_name IF NOT EXISTS FOR (c:Concept) REQUIRE c.name IS UNIQUE")
+    run_query("CREATE CONSTRAINT dataset_name IF NOT EXISTS FOR (d:Dataset) REQUIRE d.name IS UNIQUE")
 
 
 def delete_paper(paper_id: int) -> None:
     """Remove a paper (and its relationships) from the graph.
 
-    Also removes Author/Topic nodes left with no remaining relationships so
-    the graph does not accumulate orphans when papers are deleted.
+    Also removes Author/Topic/Method/Concept/Dataset nodes left with no
+    remaining relationships so the graph does not accumulate orphans.
     """
     run_query("MATCH (p:Paper {pg_id: $pid}) DETACH DELETE p", {"pid": paper_id})
-    run_query("MATCH (a:Author) WHERE NOT (a)--() DETACH DELETE a")
-    run_query("MATCH (t:Topic) WHERE NOT (t)--() DETACH DELETE t")
+    for label in ("Author", "Topic", "Method", "Concept", "Dataset"):
+        run_query(f"MATCH (n:{label}) WHERE NOT (n)--() DETACH DELETE n")
 
 
 def sync_paper(
@@ -126,6 +129,31 @@ def sync_topics(paper_id: int, topics: list[str]) -> None:
         )
 
 
+def sync_entities(
+    paper_id: int,
+    *,
+    methods: list[str] | None = None,
+    concepts: list[str] | None = None,
+    datasets: list[str] | None = None,
+) -> None:
+    """Idempotently link extracted NLP entities (Method/Concept/Dataset) to Paper."""
+    specs = (
+        ("Method", "USES_METHOD", methods or []),
+        ("Concept", "STUDIES", concepts or []),
+        ("Dataset", "EVALUATED_ON", datasets or []),
+    )
+    for label, rel, names in specs:
+        for name in names[:8]:
+            run_query(
+                f"""
+                MERGE (e:{label} {{name: $name}})
+                MERGE (p:Paper {{pg_id: $pid}})
+                MERGE (p)-[:{rel}]->(e)
+                """,
+                {"name": name, "pid": paper_id},
+            )
+
+
 def sync_full_paper(
     paper_id: int,
     title: str,
@@ -136,6 +164,9 @@ def sync_full_paper(
     authors: list[tuple[str, int]],
     cited_ids: list[int],
     topics: list[str] | None = None,
+    methods: list[str] | None = None,
+    concepts: list[str] | None = None,
+    datasets: list[str] | None = None,
 ) -> None:
     """One-shot idempotent sync for a paper — used during ingestion."""
     if not is_graph_enabled():
@@ -149,6 +180,8 @@ def sync_full_paper(
             sync_citation(paper_id, cited)
         if topics:
             sync_topics(paper_id, topics)
+        if methods or concepts or datasets:
+            sync_entities(paper_id, methods=methods, concepts=concepts, datasets=datasets)
     except Exception as exc:
         # Graph sync must never break ingestion — log and continue.
         logger.warning("Neo4j sync failed for paper %s: %s", paper_id, exc)
@@ -212,33 +245,22 @@ def co_citation_topics(paper_id: int, limit: int = 10) -> list[dict[str, Any]]:
 
 
 def graph_expand(seed_ids: list[int], max_hops: int = 1, limit: int = 30) -> list[dict[str, Any]]:
-    """GraphRAG expansion: neighbours of seeds (citations + shared authors)."""
+    """GraphRAG expansion: neighbours via citations, authors, and extracted entities."""
     if not seed_ids:
         return []
-    if max_hops <= 1:
-        return run_query(
-            """
-            UNWIND $seeds AS sid
-            MATCH (seed:Paper {pg_id: sid})-[:CITES|AUTHORED*1..1]-(n:Paper)
-            WHERE NOT n.pg_id IN $seeds
-            RETURN DISTINCT n.pg_id AS paper_id, n.title AS title,
-                   n.year AS year,
-                   1 AS hops
-            LIMIT $limit
-            """,
-            {"seeds": seed_ids, "limit": limit},
-        )
+    # Paper-to-paper via intermediate nodes (Author/Method/Concept/Dataset) takes 2 edges per hop.
+    edge_depth = max(2, min(max_hops * 2, 6))
     return run_query(
         """
         UNWIND $seeds AS sid
-        MATCH (seed:Paper {pg_id: sid})-[:CITES*1..%d]-(n:Paper)
+        MATCH path = (seed:Paper {pg_id: sid})-[:CITES|AUTHORED|ABOUT|USES_METHOD|STUDIES|EVALUATED_ON*1..%d]-(n:Paper)
         WHERE NOT n.pg_id IN $seeds
         RETURN DISTINCT n.pg_id AS paper_id, n.title AS title,
                n.year AS year,
-               min(length(path)) AS hops
+               min(toInteger(ceil(length(path) / 2.0))) AS hops
         ORDER BY hops
         LIMIT $limit
-        """ % max(1, min(max_hops, 3)),
+        """ % edge_depth,
         {"seeds": seed_ids, "limit": limit},
     )
 
@@ -263,6 +285,18 @@ def full_graph_snapshot(limit: int = 200) -> dict[str, Any]:
             MATCH (a:Paper)-[:AUTHORED]-(author:Author)-[:AUTHORED]-(b:Paper)
             WHERE a.pg_id < b.pg_id
             RETURN a.pg_id AS source, b.pg_id AS target, 'AUTHORED' AS type
+            UNION
+            MATCH (a:Paper)-[:USES_METHOD]->(:Method)<-[:USES_METHOD]-(b:Paper)
+            WHERE a.pg_id < b.pg_id
+            RETURN a.pg_id AS source, b.pg_id AS target, 'SHARED_METHOD' AS type
+            UNION
+            MATCH (a:Paper)-[:STUDIES]->(:Concept)<-[:STUDIES]-(b:Paper)
+            WHERE a.pg_id < b.pg_id
+            RETURN a.pg_id AS source, b.pg_id AS target, 'SHARED_CONCEPT' AS type
+            UNION
+            MATCH (a:Paper)-[:EVALUATED_ON]->(:Dataset)<-[:EVALUATED_ON]-(b:Paper)
+            WHERE a.pg_id < b.pg_id
+            RETURN a.pg_id AS source, b.pg_id AS target, 'SHARED_DATASET' AS type
         }
         RETURN DISTINCT source, target, type
         LIMIT $limit

@@ -101,7 +101,13 @@ def test_search_invalid_mode_400(client):
 
 
 def test_graphrag_ask_grounded(client):
-    r = client.post("/api/graphrag/ask", json={"question": "What do the transformer papers study?"})
+    papers = client.get("/papers").json()
+    question = (
+        f"What does {papers[0]['title']} study?"
+        if papers
+        else "What do the transformer papers study?"
+    )
+    r = client.post("/api/graphrag/ask", json={"question": question})
     assert r.status_code == 200
     body = r.json()
     assert "answer" in body and "citations" in body

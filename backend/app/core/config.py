@@ -64,7 +64,9 @@ class Settings(BaseSettings):
     rrf_lexical_weight: float = 0.5
     rrf_vector_weight: float = 0.5
     rrf_candidate_k: int = 30
-    min_evidence_score: float = 0.35
+    hybrid_sparse_mode: str = "bm25"  # bm25 | fts
+    min_evidence_score: float = 0.55
+    min_bm25_score: float = 12.0
 
     model_config = {
         "env_file": os.getenv("ENV_FILE", ".env"),

@@ -96,7 +96,7 @@ def evaluate_retrieval(db, queries: list[dict], k: int) -> dict:
 
     eval_queries = [q for q in queries if q.get("relevant_paper_ids")]
     report: dict[str, dict] = {}
-    for mode in ("lexical", "vector", "hybrid"):
+    for mode in ("lexical", "bm25", "vector", "hybrid"):
         precisions, recalls, rrs, ndcgs, latencies = [], [], [], [], []
 
         for q in eval_queries:
@@ -139,6 +139,7 @@ def evaluate_graphrag(db, queries: list[dict], *, use_graph: bool = True) -> dic
     unanswerable = [q for q in queries if not q.get("answerable", True)]
     correct_abstentions = 0
     false_grounding = 0
+    citation_precisions: list[float] = []
 
     for q in queries:
         t0 = time.perf_counter()
@@ -152,6 +153,9 @@ def evaluate_graphrag(db, queries: list[dict], *, use_graph: bool = True) -> dic
             grounded_count += 1
             if result["citation_check"]["all_citations_valid"]:
                 citation_correct += 1
+            faith = result["citation_check"].get("faithfulness") or {}
+            if "citation_precision" in faith:
+                citation_precisions.append(float(faith["citation_precision"]))
             if result.get("retrieval", {}).get("graph_expanded", 0) > 0:
                 graph_expanded_answers += 1
             if not is_answerable:
@@ -175,6 +179,9 @@ def evaluate_graphrag(db, queries: list[dict], *, use_graph: bool = True) -> dic
         "false_grounding_count": false_grounding,
         "graph_expanded_answers": graph_expanded_answers,
         "citation_correctness": round(citation_correct / len(queries), 4) if queries else 0.0,
+        "citation_precision_avg": (
+            round(statistics.mean(citation_precisions), 4) if citation_precisions else 0.0
+        ),
         "latency_ms_avg": round(statistics.mean(latencies), 1) if latencies else 0.0,
         "latency_ms_p95": _p95(latencies),
     }

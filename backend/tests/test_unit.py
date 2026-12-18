@@ -149,3 +149,48 @@ def test_eval_ndcg_and_retrieval_scoring():
     assert round(metrics["precision"], 4) == round(2 / 3, 4)
     assert metrics["recall"] == 1.0
     assert metrics["rr"] == 0.5
+
+
+def test_okapi_bm25_ranks_rare_exact_terms_highest():
+    from app.services.bm25 import OkapiBM25, tokenize
+
+    docs = [
+        tokenize("Van der Waals density functional vdW-DF for dispersion in solids."),
+        tokenize("Deep residual networks use identity shortcut connections for vision."),
+        tokenize("Solids and molecules studied with neural networks."),
+    ]
+    bm25 = OkapiBM25(docs)
+    scores = bm25.score_all(tokenize("vdW-DF dispersion in solids"))
+    assert scores[0] > scores[2] > scores[1]
+    assert scores[1] == 0.0
+    assert bm25.score_all([]) == [0.0, 0.0, 0.0]
+
+
+def test_entity_extraction_links_methods_concepts_datasets():
+    from app.services.entity_extraction import extract_entities
+
+    ent = extract_entities(
+        title="Hybrid Directional Graph Neural Network for Molecules",
+        abstract="We evaluate equivariant message passing on QM9 and MD17 for molecular dynamics.",
+    )
+    assert "Directional Graph Neural Network" in ent["methods"]
+    assert "Equivariant Neural Network" in ent["methods"]
+    assert "Molecular Dynamics" in ent["concepts"]
+    assert "QM9" in ent["datasets"] and "MD17" in ent["datasets"]
+
+
+def test_audit_faithfulness_scores_supported_vs_unsupported_claims():
+    from app.services.graphrag import audit_faithfulness
+
+    citations = [
+        {"marker": "[1]", "title": "GemNet", "snippet": "Directional message passing predicts molecular dynamics forces."}
+    ]
+    supported = audit_faithfulness("Directional message passing predicts molecular dynamics [1].", citations)
+    assert supported["cited_claims"] == 1
+    assert supported["supported_claims"] == 1
+    assert supported["citation_precision"] == 1.0
+
+    unsupported = audit_faithfulness("Quantum superconducting qubits achieve low error rates [1].", citations)
+    assert unsupported["cited_claims"] == 1
+    assert unsupported["supported_claims"] == 0
+    assert unsupported["citation_precision"] == 0.0
